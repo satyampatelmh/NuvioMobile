@@ -142,6 +142,7 @@ import com.nuvio.app.features.shuffle.rememberShuffleSave
 import com.nuvio.app.features.shuffle.shufflePrimaryAction
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.streams.rememberPlaybackAvailability
+import com.nuvio.app.features.downloads.DownloadsRepository
 import com.nuvio.app.features.streams.StreamAutoPlayPolicy
 import com.nuvio.app.features.tmdb.TmdbSettingsRepository
 import com.nuvio.app.features.tmdb.TmdbService
@@ -1415,6 +1416,12 @@ fun MetaDetailsScreen(
                                     progressByVideoId = progressByVideoId,
                                 )
                             }
+                            val isSelectedEpisodeOffline = DownloadsRepository.findPlayableDownload(
+                                parentMetaId = meta.id,
+                                seasonNumber = selectedEpisode.season,
+                                episodeNumber = selectedEpisode.episode,
+                                videoId = selectedEpisode.id,
+                            ) != null
                             EpisodeWatchedActionSheet(
                                 episode = selectedEpisode,
                                 seasonLabel = selectedEpisode.season?.let {
@@ -1446,7 +1453,13 @@ fun MetaDetailsScreen(
                                         areCurrentlyWatched = isSeasonWatched,
                                     )
                                 },
-                                showPlayManually = showManualPlayOption && playbackAvailability.canStream(meta.type, selectedEpisode.id),
+                                showPlayManually = (showManualPlayOption || (onPlayManually != null && isSelectedEpisodeOffline)) &&
+                                    playbackAvailability.canStream(meta.type, selectedEpisode.id),
+                                playManuallyTitle = if (isSelectedEpisodeOffline) {
+                                    stringResource(Res.string.episodes_stream_online)
+                                } else {
+                                    null
+                                },
                                 onPlayManually = {
                                     onEpisodeManualPlayClick(selectedEpisode)
                                 },

@@ -99,6 +99,9 @@ internal actual object DownloadsPlatformDownloader {
         return localFile.takeIf { it.exists() }?.toURI()?.toString()
     }
 
+    actual fun availableBytes(): Long? =
+        appContext?.filesDir?.let { runCatching { it.usableSpace }.getOrNull() }?.takeIf { it > 0L }
+
     actual fun openDownloadsDirectory(): Boolean {
         val context = appContext ?: return false
         val downloadsDir = File(context.filesDir, "downloads").apply { mkdirs() }

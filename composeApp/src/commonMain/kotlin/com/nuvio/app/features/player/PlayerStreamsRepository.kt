@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -121,6 +122,45 @@ object PlayerStreamsRepository {
             jobHolder = { episodeStreamsJob },
             setJob = { episodeStreamsJob = it },
         )
+    }
+
+    /**
+     * One search outside the player's panels, for season downloads: every source's streams for
+     * the episode once the search finishes or [timeoutMs] passes.
+     */
+    suspend fun searchStreams(
+        type: String,
+        videoId: String,
+        season: Int?,
+        episode: Int?,
+        parentMetaId: String?,
+        forceRefresh: Boolean = false,
+        timeoutMs: Long = 90_000L,
+    ): List<com.nuvio.app.features.streams.StreamItem> {
+        val state = MutableStateFlow(StreamsUiState())
+        var job: Job? = null
+        var requestKey: String? = null
+        try {
+            fetchStreams(
+                type = type,
+                videoId = videoId,
+                season = season,
+                episode = episode,
+                forceRefresh = forceRefresh,
+                parentMetaId = parentMetaId,
+                stateFlow = state,
+                requestKeyHolder = { requestKey },
+                setRequestKey = { requestKey = it },
+                jobHolder = { job },
+                setJob = { job = it },
+            )
+            kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+                state.first { !it.isAnyLoading }
+            }
+            return state.value.groups.flatMap { it.streams }
+        } finally {
+            job?.cancel()
+        }
     }
 
     fun stopSourcesLoading() {

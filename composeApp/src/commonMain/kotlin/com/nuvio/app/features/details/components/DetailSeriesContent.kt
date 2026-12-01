@@ -251,6 +251,7 @@ fun DetailSeriesContent(
                                 )
                                 EpisodeListCard(
                                     video = episode,
+                                    parentMetaId = meta.id,
                                     fallbackImage = meta.background ?: meta.poster,
                                     progressEntry = progressByVideoId[episodeVideoId],
                                     imdbRating = episode.seasonEpisodeKey()?.let { episodeRatings[it] } ?: episode.rating,
@@ -336,6 +337,7 @@ internal fun DetailSeriesListEpisode(
         )
         EpisodeListCard(
             video = episode,
+            parentMetaId = meta.id,
             fallbackImage = meta.background ?: meta.poster,
             progressEntry = progressByVideoId[episodeVideoId],
             imdbRating = episode.seasonEpisodeKey()?.let { episodeRatings[it] } ?: episode.rating,
@@ -758,6 +760,7 @@ private fun EpisodeHorizontalRow(
             )
             EpisodeHorizontalCard(
                 video = episode,
+                parentMetaId = parentMetaId,
                 fallbackImage = fallbackImage,
                 progressEntry = progressByVideoId[episodeVideoId],
                 imdbRating = episode.seasonEpisodeKey()?.let { episodeRatings[it] } ?: episode.rating,
@@ -782,6 +785,7 @@ private fun EpisodeHorizontalRow(
 @Composable
 private fun EpisodeHorizontalCard(
     video: MetaVideo,
+    parentMetaId: String,
     fallbackImage: String?,
     progressEntry: WatchProgressEntry?,
     imdbRating: Double?,
@@ -865,6 +869,14 @@ private fun EpisodeHorizontalCard(
             video = video,
             modifier = Modifier
                 .align(if (isWatched) Alignment.TopStart else Alignment.TopEnd)
+                .padding(metrics.contentPadding),
+        )
+
+        EpisodeOfflineBadge(
+            parentMetaId = parentMetaId,
+            video = video,
+            modifier = Modifier
+                .align(Alignment.TopStart)
                 .padding(metrics.contentPadding),
         )
 
@@ -1175,6 +1187,7 @@ private fun ImdbEpisodeRatingBadge(
 @Composable
 private fun EpisodeListCard(
     video: MetaVideo,
+    parentMetaId: String,
     fallbackImage: String?,
     progressEntry: WatchProgressEntry?,
     imdbRating: Double?,
@@ -1256,6 +1269,21 @@ private fun EpisodeListCard(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(8.dp),
+                )
+
+                EpisodeOfflineBadge(
+                    parentMetaId = parentMetaId,
+                    video = video,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(
+                            end = 8.dp,
+                            bottom = if (progressEntry != null && progressEntry.durationMs > 0L && !progressEntry.isCompleted) {
+                                24.dp
+                            } else {
+                                8.dp
+                            },
+                        ),
                 )
 
                 EpisodeAvailabilityBadge(

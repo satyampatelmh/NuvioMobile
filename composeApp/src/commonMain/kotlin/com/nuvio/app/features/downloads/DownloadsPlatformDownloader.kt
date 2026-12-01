@@ -30,4 +30,7 @@ internal expect object DownloadsPlatformDownloader {
     fun resolveLocalFileUri(localFileUri: String?, destinationFileName: String): String?
 
     fun openDownloadsDirectory(): Boolean
+
+    /** Free space where downloads are saved, or null when it can't be read. */
+    fun availableBytes(): Long?
 }

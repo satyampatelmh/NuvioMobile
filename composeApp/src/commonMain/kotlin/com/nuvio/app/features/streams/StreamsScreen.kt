@@ -72,6 +72,11 @@ import com.nuvio.app.core.ui.dismissNuvioBottomSheet
 import com.nuvio.app.core.ui.featherArtwork
 import com.nuvio.app.core.ui.rememberArtworkBackdrop
 import com.nuvio.app.features.downloads.DownloadsRepository
+import com.nuvio.app.features.downloads.SeasonDownloadQueues
+import com.nuvio.app.features.downloads.SeasonEpisodePickerSheet
+import com.nuvio.app.features.downloads.SeasonEpisodeState
+import com.nuvio.app.features.downloads.SeasonQueueEpisode
+import com.nuvio.app.features.downloads.seasonEpisodeLockedLabel
 import com.nuvio.app.features.details.MetaScreenSettingsRepository
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -94,6 +99,7 @@ import com.nuvio.app.navigation.LocalUseNativeNavigation
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import nuvio.composeapp.generated.resources.*
+import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.stringResource
 import com.nuvio.app.core.i18n.localizedEpisodeTitle
 
@@ -164,6 +170,7 @@ fun StreamsScreen(
     val streamLinkCopiedText = stringResource(Res.string.streams_link_copied)
     val noDirectStreamLinkText = stringResource(Res.string.streams_no_direct_link)
     var streamActionsTarget by remember(videoId) { mutableStateOf<StreamItem?>(null) }
+    var seasonPicker by remember(videoId) { mutableStateOf<SeasonPickerRequest?>(null) }
     val downloadScope = rememberCoroutineScope()
     var preferredFilterApplied by remember(videoId) { mutableStateOf(false) }
     val episodeProgress = watchProgressUiState.progressForVideo(
@@ -395,6 +402,29 @@ fun StreamsScreen(
                     NuvioToastController.show(result.toastMessage())
                 }
             },
+            seasonNumber = seasonNumber,
+            onDownloadSeason = if (seasonNumber != null && episodeNumber != null) {
+                { stream ->
+                    downloadScope.launch {
+                        if (SeasonDownloadQueues.queueFor(parentMetaId, seasonNumber) != null) {
+                            NuvioToastController.show(getString(Res.string.downloads_season_already_running, seasonNumber))
+                            return@launch
+                        }
+                        val episodes = SeasonDownloadQueues.seasonEpisodes(
+                            parentMetaId = parentMetaId,
+                            parentMetaType = parentMetaType,
+                            seasonNumber = seasonNumber,
+                            firstVideoId = videoId,
+                            firstEpisodeNumber = episodeNumber,
+                            firstEpisodeTitle = episodeTitle,
+                            firstEpisodeThumbnail = episodeThumbnail,
+                        )
+                        seasonPicker = SeasonPickerRequest(stream, episodes)
+                    }
+                }
+            } else {
+                null
+            },
             onOpen = { stream, openExternally ->
                 onStreamActionOpen(
                     stream,
@@ -404,6 +434,40 @@ fun StreamsScreen(
                 )
             },
         )
+
+        val pickerRequest = seasonPicker
+        if (pickerRequest != null && seasonNumber != null && episodeNumber != null) {
+            SeasonEpisodePickerSheet(
+                title = stringResource(Res.string.downloads_season_pick_title, seasonNumber),
+                hint = stringResource(Res.string.downloads_season_pick_hint),
+                episodes = pickerRequest.episodes,
+                initiallySelected = pickerRequest.episodes
+                    .filter { it.state != SeasonEpisodeState.Completed }
+                    .map { it.episodeNumber }
+                    .toSet(),
+                isEditable = { it.state != SeasonEpisodeState.Completed },
+                lockedLabel = { seasonEpisodeLockedLabel(it) },
+                confirmLabel = { count -> stringResource(Res.string.downloads_season_pick_start, count) },
+                spaceEstimate = { count -> SeasonDownloadQueues.spaceEstimate(pickerRequest.stream, count) },
+                onConfirm = { selected ->
+                    SeasonDownloadQueues.startInBackground(
+                        contentType = type,
+                        parentMetaId = parentMetaId,
+                        parentMetaType = parentMetaType,
+                        title = title,
+                        logo = logo,
+                        poster = poster,
+                        background = background,
+                        seasonNumber = seasonNumber,
+                        firstEpisodeNumber = episodeNumber,
+                        seasonEpisodes = pickerRequest.episodes,
+                        selectedEpisodes = selected,
+                        stream = pickerRequest.stream,
+                    )
+                },
+                onDismiss = { seasonPicker = null },
+            )
+        }
     }
 }
 
@@ -969,6 +1033,8 @@ private fun StreamActionsSheet(
     onDismiss: () -> Unit,
     onCopyLink: (StreamItem) -> Unit,
     onDownload: (StreamItem) -> Unit,
+    seasonNumber: Int?,
+    onDownloadSeason: ((StreamItem) -> Unit)?,
     onOpen: (StreamItem, openExternally: Boolean) -> Unit,
 ) {
     if (stream == null) return
@@ -1053,6 +1119,18 @@ private fun StreamActionsSheet(
                     }
                 },
             )
+            if (onDownloadSeason != null && seasonNumber != null) {
+                NuvioBottomSheetActionRow(
+                    icon = Icons.Rounded.Download,
+                    title = stringResource(Res.string.streams_download_season, seasonNumber),
+                    onClick = {
+                        onDownloadSeason(stream)
+                        coroutineScope.launch {
+                            dismissNuvioBottomSheet(sheetState = sheetState, onDismiss = onDismiss)
+                        }
+                    },
+                )
+            }
         }
     }
 }
@@ -1186,3 +1264,8 @@ private fun FooterLoadingBlock(
         )
     }
 }
+
+private data class SeasonPickerRequest(
+    val stream: StreamItem,
+    val episodes: List<SeasonQueueEpisode>,
+)

@@ -46,6 +46,7 @@ object DownloadsRepository {
         _hasUnseenCompleted.value = false
         _uiState.value = DownloadsUiState()
         notifyLiveStatusPlatform()
+        SeasonDownloadQueues.clearLocalState()
     }
 
     fun findPlayableDownloadByVideoId(videoId: String?): DownloadItem? {
@@ -124,16 +125,47 @@ object DownloadsRepository {
         episodeTitle: String?,
         episodeThumbnail: String?,
         stream: StreamItem,
-    ): DownloadEnqueueResult {
+    ): DownloadEnqueueResult = enqueueStream(
+        contentType = contentType,
+        videoId = videoId,
+        parentMetaId = parentMetaId,
+        parentMetaType = parentMetaType,
+        title = title,
+        logo = logo,
+        poster = poster,
+        background = background,
+        seasonNumber = seasonNumber,
+        episodeNumber = episodeNumber,
+        episodeTitle = episodeTitle,
+        episodeThumbnail = episodeThumbnail,
+        stream = stream,
+    ).first
+
+    /** Like [enqueueFromStream], and also returns the started item. */
+    internal fun enqueueStream(
+        contentType: String,
+        videoId: String,
+        parentMetaId: String,
+        parentMetaType: String,
+        title: String,
+        logo: String?,
+        poster: String?,
+        background: String?,
+        seasonNumber: Int?,
+        episodeNumber: Int?,
+        episodeTitle: String?,
+        episodeThumbnail: String?,
+        stream: StreamItem,
+    ): Pair<DownloadEnqueueResult, DownloadItem?> {
         ensureLoaded()
 
         val sourceUrl = stream.playableDirectUrl
             ?.trim()
             ?.takeIf { it.isNotBlank() }
-            ?: return DownloadEnqueueResult.MissingUrl
+            ?: return DownloadEnqueueResult.MissingUrl to null
 
         if (!sourceUrl.isSupportedDownloadUrl()) {
-            return DownloadEnqueueResult.UnsupportedFormat
+            return DownloadEnqueueResult.UnsupportedFormat to null
         }
 
         val now = DownloadsClock.nowEpochMs()
@@ -207,11 +239,50 @@ object DownloadsRepository {
         persist()
         startDownload(item)
 
-        return if (replacedExisting) {
+        val result = if (replacedExisting) {
             DownloadEnqueueResult.Replaced
         } else {
             DownloadEnqueueResult.Started
         }
+        return result to item
+    }
+
+    internal fun itemById(downloadId: String): DownloadItem? =
+        _uiState.value.items.firstOrNull { it.id == downloadId }
+
+    /** An unfinished download of this episode, which a season queue takes over instead of restarting. */
+    internal fun findUnfinishedEpisode(parentMetaId: String, seasonNumber: Int, episodeNumber: Int): DownloadItem? {
+        ensureLoaded()
+        val key = buildLogicalKey(parentMetaId, seasonNumber, episodeNumber)
+        return _uiState.value.items.firstOrNull {
+            it.logicalContentKey == key && it.status != DownloadStatus.Completed
+        }
+    }
+
+    /**
+     * Points a paused or failed download at a fresh link for the same file and resumes it,
+     * keeping its partial data (the server restarts it when the file differs).
+     */
+    internal fun resumeWithSource(downloadId: String, stream: StreamItem): Boolean {
+        ensureLoaded()
+        val item = itemById(downloadId) ?: return false
+        val sourceUrl = stream.playableDirectUrl?.trim()?.takeIf { it.isSupportedDownloadUrl() } ?: return false
+        activeHandles.remove(downloadId)?.cancel()
+        val current = itemById(downloadId) ?: return false
+        replaceItem(
+            current.copy(
+                status = if (current.status == DownloadStatus.Downloading) DownloadStatus.Paused else current.status,
+                streamTitle = stream.streamLabel,
+                streamSubtitle = stream.streamSubtitle,
+                providerName = stream.addonName,
+                providerAddonId = stream.addonId,
+                sourceUrl = sourceUrl,
+                sourceHeaders = sanitizeRequestHeaders(stream.behaviorHints.proxyHeaders?.request),
+                sourceResponseHeaders = sanitizeResponseHeaders(stream.behaviorHints.proxyHeaders?.response),
+            ),
+        )
+        resumeDownload(item.id)
+        return itemById(downloadId)?.status == DownloadStatus.Downloading
     }
 
     fun pauseDownload(downloadId: String) {
@@ -295,6 +366,7 @@ object DownloadsRepository {
         if (payload.isEmpty()) {
             _uiState.value = DownloadsUiState()
             notifyLiveStatusPlatform()
+            SeasonDownloadQueues.onDownloadsLoaded()
             return
         }
 
@@ -317,6 +389,7 @@ object DownloadsRepository {
         }
         normalized.filter { it.status == DownloadStatus.Downloading && it.id !in activeHandles }
             .forEach(::startDownload)
+        SeasonDownloadQueues.onDownloadsLoaded()
     }
 
     private fun startDownload(item: DownloadItem) {
@@ -577,7 +650,7 @@ private fun String.fileExtensionFromUrl(): String {
     }
 }
 
-private fun String.isSupportedDownloadUrl(): Boolean {
+internal fun String.isSupportedDownloadUrl(): Boolean {
     val normalized = trim().lowercase()
     if (normalized.startsWith("magnet:")) return false
     if (normalized.endsWith(".m3u8") || normalized.contains(".m3u8?")) return false

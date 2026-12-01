@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -46,7 +47,12 @@ import nuvio.composeapp.generated.resources.action_cancel
 import nuvio.composeapp.generated.resources.action_delete
 import nuvio.composeapp.generated.resources.action_delete_confirm_message
 import nuvio.composeapp.generated.resources.compose_settings_root_downloads_title
+import nuvio.composeapp.generated.resources.downloads_delete_many_message
+import nuvio.composeapp.generated.resources.downloads_delete_many_title
 import nuvio.composeapp.generated.resources.downloads_delete_message
+import nuvio.composeapp.generated.resources.downloads_delete_season
+import nuvio.composeapp.generated.resources.downloads_delete_season_title
+import nuvio.composeapp.generated.resources.downloads_delete_selected
 import nuvio.composeapp.generated.resources.downloads_delete_title
 import nuvio.composeapp.generated.resources.downloads_empty_message
 import nuvio.composeapp.generated.resources.downloads_empty_title
@@ -57,6 +63,9 @@ import nuvio.composeapp.generated.resources.downloads_pause_all
 import nuvio.composeapp.generated.resources.downloads_resume_all
 import nuvio.composeapp.generated.resources.downloads_section_active
 import nuvio.composeapp.generated.resources.downloads_section_downloaded
+import nuvio.composeapp.generated.resources.downloads_section_season_queues
+import nuvio.composeapp.generated.resources.downloads_select
+import nuvio.composeapp.generated.resources.downloads_select_done
 import nuvio.composeapp.generated.resources.downloads_show_downloads
 import nuvio.composeapp.generated.resources.downloads_titles
 import nuvio.composeapp.generated.resources.downloads_watched_count
@@ -86,6 +95,7 @@ fun DownloadsScreen(
         WatchedRepository.ensureLoaded()
         WatchedRepository.uiState
     }.collectAsStateWithLifecycle()
+    val seasonQueues by SeasonDownloadQueues.queues.collectAsStateWithLifecycle()
     LaunchedEffect(uiState.completedItems.size) {
         DownloadsRepository.markCompletedSeen()
     }
@@ -104,8 +114,18 @@ fun DownloadsScreen(
         }
     }
     val onOpenActions: (DownloadItem) -> Unit = { actionsItemId = it.id }
+    var selectionMode by rememberSaveable(selectedShowId) { mutableStateOf(false) }
+    var selectedIds by remember(selectedShowId) { mutableStateOf(emptySet<String>()) }
+    var bulkDelete by remember { mutableStateOf<BulkDeleteRequest?>(null) }
+    val toggleSelected: (DownloadItem) -> Unit = { item ->
+        selectedIds = if (item.id in selectedIds) selectedIds - item.id else selectedIds + item.id
+    }
 
-    PlatformBackHandler(enabled = selectedShowId != null && onBackFromShow == null) {
+    PlatformBackHandler(enabled = selectionMode) {
+        selectionMode = false
+        selectedIds = emptySet()
+    }
+    PlatformBackHandler(enabled = !selectionMode && selectedShowId != null && onBackFromShow == null) {
         selectedShowId = null
     }
 
@@ -125,6 +145,37 @@ fun DownloadsScreen(
                     }
                 },
                 actions = {
+                    if (selectedShowId != null) {
+                        val showItems = uiState.items.filter { it.isEpisode && it.parentMetaId == selectedShowId }
+                        if (selectionMode) {
+                            if (selectedIds.isNotEmpty()) {
+                                NuvioActionLabel(
+                                    text = stringResource(Res.string.downloads_delete_selected, selectedIds.size),
+                                    modifier = Modifier.padding(horizontal = NuvioTokens.Space.s8),
+                                    onClick = {
+                                        bulkDelete = BulkDeleteRequest(
+                                            items = showItems.filter { it.id in selectedIds },
+                                            seasonNumber = null,
+                                        )
+                                    },
+                                )
+                            }
+                            NuvioActionLabel(
+                                text = stringResource(Res.string.downloads_select_done),
+                                modifier = Modifier.padding(horizontal = NuvioTokens.Space.s8),
+                                onClick = {
+                                    selectionMode = false
+                                    selectedIds = emptySet()
+                                },
+                            )
+                        } else if (showItems.isNotEmpty()) {
+                            NuvioActionLabel(
+                                text = stringResource(Res.string.downloads_select),
+                                modifier = Modifier.padding(horizontal = NuvioTokens.Space.s8),
+                                onClick = { selectionMode = true },
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = {
                             if (!DownloadsPlatformDownloader.openDownloadsDirectory()) {
@@ -145,6 +196,7 @@ fun DownloadsScreen(
         if (showId == null) {
             downloadsRootContent(
                 items = uiState.items,
+                seasonQueues = seasonQueues,
                 speeds = speeds,
                 watchStatusOf = watchStatusOf,
                 onPlay = onOpenDownload,
@@ -155,6 +207,7 @@ fun DownloadsScreen(
             )
         } else {
             downloadsShowContent(
+                seasonQueues = seasonQueues.filter { it.parentMetaId == showId },
                 episodes = uiState.items
                     .filter { it.isEpisode && it.parentMetaId == showId }
                     .sortedForSeriesDownloads(),
@@ -162,8 +215,32 @@ fun DownloadsScreen(
                 watchStatusOf = watchStatusOf,
                 onPlay = onOpenDownload,
                 onOpenActions = onOpenActions,
+                selectionMode = selectionMode,
+                selectedIds = selectedIds,
+                onToggleSelected = toggleSelected,
+                onDeleteSeason = { season, seasonItems ->
+                    bulkDelete = BulkDeleteRequest(items = seasonItems, seasonNumber = season)
+                },
             )
         }
+    }
+
+    bulkDelete?.let { request ->
+        BulkDeleteDialog(
+            request = request,
+            onConfirm = {
+                val season = request.seasonNumber
+                val showId = request.items.firstOrNull()?.parentMetaId
+                if (season != null && showId != null) {
+                    SeasonDownloadQueues.queueFor(showId, season)?.let { SeasonDownloadQueues.cancel(it.id) }
+                }
+                request.items.forEach { DownloadsRepository.cancelDownload(it.id) }
+                selectedIds = selectedIds - request.items.map { it.id }.toSet()
+                if (selectedIds.isEmpty()) selectionMode = false
+                bulkDelete = null
+            },
+            onDismiss = { bulkDelete = null },
+        )
     }
 
     val actionsItem = actionsItemId?.let { id -> uiState.items.firstOrNull { it.id == id } }
@@ -190,15 +267,29 @@ fun DownloadsScreen(
     }
 }
 
+private fun LazyListScope.seasonQueueSection(
+    queues: List<SeasonDownloadQueue>,
+    showTitles: Boolean,
+) {
+    if (queues.isEmpty()) return
+    item(key = "season_queues_header") {
+        SectionHeader(title = stringResource(Res.string.downloads_section_season_queues))
+    }
+    items(items = queues, key = { "season_queue_${it.id}" }) { queue ->
+        SeasonQueueCard(queue = queue, showTitle = showTitles)
+    }
+}
+
 private fun LazyListScope.downloadsRootContent(
     items: List<DownloadItem>,
+    seasonQueues: List<SeasonDownloadQueue>,
     speeds: Map<String, Long>,
     watchStatusOf: (DownloadItem) -> DownloadWatchStatus,
     onPlay: (DownloadItem) -> Unit,
     onOpenShow: (DownloadItem) -> Unit,
     onOpenActions: (DownloadItem) -> Unit,
 ) {
-    if (items.isEmpty()) {
+    if (items.isEmpty() && seasonQueues.isEmpty()) {
         item(key = "empty") {
             DownloadsEmptyState(
                 title = stringResource(Res.string.downloads_empty_title),
@@ -220,6 +311,8 @@ private fun LazyListScope.downloadsRootContent(
             ),
         )
     }
+
+    seasonQueueSection(queues = seasonQueues, showTitles = true)
 
     if (activeItems.isNotEmpty()) {
         item(key = "active_header") {
@@ -278,18 +371,24 @@ private fun LazyListScope.downloadsRootContent(
 }
 
 private fun LazyListScope.downloadsShowContent(
+    seasonQueues: List<SeasonDownloadQueue>,
     episodes: List<DownloadItem>,
     speeds: Map<String, Long>,
     watchStatusOf: (DownloadItem) -> DownloadWatchStatus,
     onPlay: (DownloadItem) -> Unit,
     onOpenActions: (DownloadItem) -> Unit,
+    selectionMode: Boolean,
+    selectedIds: Set<String>,
+    onToggleSelected: (DownloadItem) -> Unit,
+    onDeleteSeason: (season: Int, items: List<DownloadItem>) -> Unit,
 ) {
-    if (episodes.isEmpty()) {
+    if (episodes.isEmpty() && seasonQueues.isEmpty()) {
         item(key = "empty") {
             DownloadsEmptyState(title = stringResource(Res.string.downloads_empty_title))
         }
         return
     }
+    seasonQueueSection(queues = seasonQueues, showTitles = false)
 
     item(key = "summary") {
         val watchedCount = episodes.count { watchStatusOf(it).isWatched }
@@ -318,10 +417,37 @@ private fun LazyListScope.downloadsShowContent(
                         pluralStringResource(Res.plurals.downloads_episodes, seasonEpisodes.size, seasonEpisodes.size),
                         formatBytes(seasonEpisodes.sumOf { it.sizeOnDiskBytes }),
                     ).joinToString(DownloadTextSeparator),
+                    actionText = stringResource(Res.string.downloads_delete_season),
+                    onAction = { onDeleteSeason(season, seasonEpisodes) },
                 )
             }
             items(items = seasonEpisodes, key = { it.id }) { item ->
-                if (item.status == DownloadStatus.Completed) {
+                if (selectionMode) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = item.id in selectedIds,
+                            onCheckedChange = { onToggleSelected(item) },
+                        )
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (item.status == DownloadStatus.Completed) {
+                                DownloadedEpisodeRow(
+                                    item = item,
+                                    watchStatus = watchStatusOf(item),
+                                    onPlay = { onToggleSelected(item) },
+                                    onOpenActions = { onToggleSelected(item) },
+                                )
+                            } else {
+                                ActiveDownloadRow(
+                                    item = item,
+                                    speedBytesPerSecond = speeds[item.id],
+                                    inShowPage = true,
+                                    onToggle = { onToggleSelected(item) },
+                                    onOpenActions = { onToggleSelected(item) },
+                                )
+                            }
+                        }
+                    }
+                } else if (item.status == DownloadStatus.Completed) {
                     DownloadedEpisodeRow(
                         item = item,
                         watchStatus = watchStatusOf(item),
@@ -365,13 +491,18 @@ private fun SectionHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         NuvioSectionLabel(text = title)
-        when {
-            actionText != null -> NuvioActionLabel(text = actionText, onClick = onAction)
-            detail != null -> Text(
-                text = detail,
-                style = MaterialTheme.nuvioTypeScale.bodySm,
-                color = MaterialTheme.nuvio.colors.textMuted,
-            )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s12),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (detail != null) {
+                Text(
+                    text = detail,
+                    style = MaterialTheme.nuvioTypeScale.bodySm,
+                    color = MaterialTheme.nuvio.colors.textMuted,
+                )
+            }
+            if (actionText != null) NuvioActionLabel(text = actionText, onClick = onAction)
         }
     }
 }
@@ -436,6 +567,44 @@ private fun DeleteDownloadDialog(
         } else {
             stringResource(Res.string.action_delete_confirm_message)
         },
+        isVisible = true,
+        destructive = true,
+        confirmText = stringResource(Res.string.action_delete),
+        dismissText = stringResource(Res.string.action_cancel),
+        onConfirm = onConfirm,
+        onDismiss = onDismiss,
+    )
+}
+
+private data class BulkDeleteRequest(
+    val items: List<DownloadItem>,
+    /** Set when a whole season is deleted; its season download stops too. */
+    val seasonNumber: Int?,
+)
+
+@Composable
+private fun BulkDeleteDialog(
+    request: BulkDeleteRequest,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val first = request.items.firstOrNull()
+    val names = request.items.sortedForSeriesDownloads().joinToString(", ") { it.episodeCode() ?: it.title }
+    val size = request.items.sumOf { it.sizeOnDiskBytes }
+    val season = request.seasonNumber
+    NuvioStatusModal(
+        title = if (season != null && first != null) {
+            stringResource(
+                Res.string.downloads_delete_season_title,
+                first.title + DownloadTextSeparator + stringResource(Res.string.episodes_season, season),
+            )
+        } else {
+            stringResource(Res.string.downloads_delete_many_title, request.items.size)
+        },
+        message = stringResource(
+            Res.string.downloads_delete_many_message,
+            if (size > 0L) "$names (${formatBytes(size)})" else names,
+        ),
         isVisible = true,
         destructive = true,
         confirmText = stringResource(Res.string.action_delete),

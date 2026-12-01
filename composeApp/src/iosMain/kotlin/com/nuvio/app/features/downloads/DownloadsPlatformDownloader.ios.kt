@@ -189,6 +189,8 @@ internal actual object DownloadsPlatformDownloader {
         }
     }
 
+    actual fun availableBytes(): Long? = null
+
     actual fun openDownloadsDirectory(): Boolean {
         val url = NSURL.fileURLWithPath(downloadsDirectoryPath())
         UIApplication.sharedApplication.openURL(
