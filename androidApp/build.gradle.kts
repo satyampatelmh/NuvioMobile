@@ -73,6 +73,13 @@ android {
         versionCode = releaseAppVersionCode
         versionName = releaseAppVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Opt-in: -Pnuvio.abiFilters=arm64-v8a packages native code for those CPU types only.
+        providers.gradleProperty("nuvio.abiFilters").orNull
+            ?.split(',')
+            ?.map(String::trim)
+            ?.filter(String::isNotEmpty)
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { abis -> ndk { abiFilters += abis } }
     }
 
     flavorDimensions += "distribution"
